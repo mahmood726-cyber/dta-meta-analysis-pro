@@ -1,0 +1,20 @@
+name: r-parity
+on:
+  push:
+  pull_request:
+jobs:
+  r-parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install --no-save playwright@1.49.1
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/r-parity/run_r_parity.cjs --json r-parity.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r-parity
+          path: r-parity.json

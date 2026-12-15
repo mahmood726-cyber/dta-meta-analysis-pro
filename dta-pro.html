@@ -4,13 +4,16 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.plot.ly https://cdnjs.cloudflare.com https://webr.r-wasm.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://eutils.ncbi.nlm.nih.gov https://webr.r-wasm.org https://repo.r-wasm.org; worker-src blob: https://webr.r-wasm.org;">
-  <title>DTA Meta-Analysis Pro v4.9.2</title>
+  <title>DTA Meta-Analysis Pro v4.9.3</title>
   <!--
   ============================================================================
-  DTA Meta-Analysis Pro v4.9.2
+  DTA Meta-Analysis Pro v4.9.3
   ============================================================================
 
   VERSION HISTORY:
+  - v4.9.3 (2026-12-15): R parity fixes (mada 0.5.12): SROC curve and AUC now Rutter-Gatsonis as mada::AUC.reitsma;
+    HSROC parameters derived from the bivariate fit (Harbord 2007) as mada; Deeks' test standard error as R lm(weights = ESS);
+    exact Student t functions when jStat is unavailable offline; AUC reported as not estimable when a variance is zero
   - v4.9.2 (2026-02-06): Comprehensive R validation system with Glas 2003 FDG-PET dataset
                          Live validation against R mada 0.5.11, metafor 4.4-0
                          All metrics: sens, spec, CI, tau2, rho, Q, I2, PLR, NLR, DOR, AUC
@@ -120,7 +123,7 @@
       <div class="logo-icon">DTA</div>
       <div class="logo-text">
         <h1>DTA Meta-Analysis Pro</h1>
-        <span>v4.9.2 PLOS ONE Edition</span>
+        <span>v4.9.3</span>
       </div>
     </div>
     <div class="header-actions">
@@ -3971,7 +3974,7 @@ function getValidationRegistryEntry(methodId) {
 }
 function resolvePrimaryValidationMethod(results, modelType = '') {
   if (modelType === 'auto' || results?.autoStacked) return 'auto_model_selection';
-  if (modelType === 'hsroc' || results?.type === 'hsroc-dl') return 'hsroc_model';
+  if (modelType === 'hsroc' || results?.type === 'hsroc') return 'hsroc_model';
   return 'bivariate_glmm';
 }
 function getSupplementalValidationMethodIds(results, modelType = '') {
@@ -4016,7 +4019,7 @@ function buildValidationBundle(results, context = {}) {
     registrySnapshotDate: VALIDATION_REGISTRY_SNAPSHOT,
     generatedAt: new Date().toISOString(),
     modelRunType: context.modelType || results?.type || primaryMethodId,
-    selectedModel: results?.autoStacked?.bestModel || (results?.type === 'hsroc-dl' ? 'hsroc' : 'bivariate'),
+    selectedModel: results?.autoStacked?.bestModel || (results?.type === 'hsroc' ? 'hsroc' : 'bivariate'),
     selectionMode: results?.autoStacked?.mode || null,
     primaryMethodId,
     primary,
@@ -4145,9 +4148,9 @@ function getValidationRuntimeDescriptor(methodId, results) {
   const isActive = (() => {
     switch (methodId) {
       case 'bivariate_glmm':
-        return !!results?.summary && (results?.type !== 'hsroc-dl' || !!results?.comparison?.bivariate || !!results?.autoStacked);
+        return !!results?.summary && (results?.type !== 'hsroc' || !!results?.comparison?.bivariate || !!results?.autoStacked);
       case 'hsroc_model':
-        return results?.type === 'hsroc-dl' || !!results?.comparison?.hsroc || results?.autoStacked?.bestModel === 'hsroc';
+        return results?.type === 'hsroc' || !!results?.comparison?.hsroc || results?.autoStacked?.bestModel === 'hsroc';
       case 'auto_model_selection':
         return !!results?.autoStacked;
       case 'deeks_test':
@@ -4385,6 +4388,9 @@ document.addEventListener('keydown', function(e) {
 });
 const logit = p => Math.log(p / (1 - p));
 const invLogit = x => 1 / (1 + Math.exp(-x));
+// AUC is not estimable when a between-study variance is zero (the SROC curve is undefined)
+const fmtAUCPct = (x, d = 1) => Number.isFinite(x) ? (x * 100).toFixed(d) + '%' : 'not estimable';
+const fmtAUC = (x, d = 3) => Number.isFinite(x) ? x.toFixed(d) : 'not estimable';
 // E8-03 fix: Add jStat availability checks with fallbacks
 const qnorm = p => {
   if (typeof jStat === 'undefined') {
@@ -4422,15 +4428,24 @@ const pchisq = (x, df) => {
   const t = Math.cbrt(x / df) - (1 - 2 / (9 * df));
   return normalCDF(t / Math.sqrt(2 / (9 * df)));
 };
+// Student t CDF without jStat (offline use): exact, via the regularised incomplete beta function
+const ptExact = (t, df) => {
+  if (!Number.isFinite(t)) return t > 0 ? 1 : 0;
+  return t >= 0 ? tCDF(t, df) : 1 - tCDF(-t, df);
+};
 const qt = (p, df) => {
   if (typeof jStat !== 'undefined') return jStat.studentt.inv(p, df);
-  // Cornish-Fisher expansion fallback
-  const z = qnorm(p);
-  const g1 = (z*z*z + z) / (4 * df);
-  const g2 = (5*z*z*z*z*z + 16*z*z*z + 3*z) / (96 * df * df);
-  return z + g1 + g2;
+  // Offline fallback: invert the exact CDF by bisection (Cornish-Fisher start was only approximate)
+  if (!(p > 0 && p < 1) || !(df > 0)) return NaN;
+  let lo = -1e3, hi = 1e3;
+  for (let i = 0; i < 200; i++) {
+    const mid = (lo + hi) / 2;
+    if (ptExact(mid, df) < p) lo = mid; else hi = mid;
+    if (hi - lo < 1e-12) break;
+  }
+  return (lo + hi) / 2;
 };
-const pt = (t, df) => typeof jStat !== 'undefined' ? jStat.studentt.cdf(t, df) : pnorm(t);
+const pt = (t, df) => typeof jStat !== 'undefined' ? jStat.studentt.cdf(t, df) : ptExact(t, df);
 // P1-6: Seeded PRNG for reproducibility (LCG, seed=42)
 function _seedRandom(seed) {
   return function() {
@@ -5464,6 +5479,9 @@ function bivariateGLMM(studies, options = {}) {
   const AIC = -2 * logLik + 2 * k;
   const BIC = -2 * logLik + k * Math.log(n);
   const auc = computeAUCProper(mu1, mu2, tau2_1, tau2_2, rho);
+  if (!Number.isFinite(auc)) {
+    warnings.push('A between-study variance is estimated as zero, so the SROC curve and its AUC are not estimable; report the summary point');
+  }
   // E2-01: Use correctionApplied flag from getStudyData() (not data.hasZero which is always false post-correction)
   const nCorrected = studies.filter(s => s.correctionApplied).length;
   if (nCorrected > 0) {
@@ -5667,35 +5685,48 @@ function reEstimateGLMM(bootData) {
  * Compute AUC using numerical integration of SROC curve
  * Based on the bivariate model parameters
  */
+/**
+ * HSROC parameters implied by a bivariate fit (Harbord et al. 2007, Biostatistics 8:239-251),
+ * computed exactly as mada::calc_hsroc_coef. Inputs are on the app's scale:
+ * mu1 = logit(sens), mu2 = logit(spec), rho = corr(logit sens, logit spec).
+ * Returns null when a between-study variance is zero (the HSROC shape is then undefined).
+ */
+function hsrocFromBivariate(mu1, mu2, tau2_1, tau2_2, rho) {
+  if (![mu1, mu2, tau2_1, tau2_2, rho].every(Number.isFinite)) return null;
+  const s1 = Math.sqrt(Math.max(0, tau2_1));
+  const s2 = Math.sqrt(Math.max(0, tau2_2));
+  if (s1 < 1e-8 || s2 < 1e-8) return null;
+  const covSensSpec = rho * s1 * s2;
+  return {
+    Lambda: Math.sqrt(s2 / s1) * mu1 + Math.sqrt(s1 / s2) * mu2,
+    Theta: 0.5 * (Math.sqrt(s2 / s1) * mu1 - Math.sqrt(s1 / s2) * mu2),
+    beta: Math.log(s2 / s1),
+    sigma2_theta: 0.5 * (s1 * s2 - covSensSpec),
+    sigma2_alpha: 2 * (s1 * s2 + covSensSpec)
+  };
+}
+/**
+ * Rutter-Gatsonis SROC curve: sensitivity at a given false positive rate
+ * (mada::sroc.reitsma, type = "ruttergatsonis").
+ */
+function srocRGSens(h, fpr) {
+  const lf = Math.log(fpr / (1 - fpr));
+  return invLogit(h.Lambda * Math.exp(-h.beta / 2) + Math.exp(-h.beta) * lf);
+}
+/**
+ * Area under the Rutter-Gatsonis SROC curve, computed as mada::AUC.reitsma
+ * (FPR = 0.01, 0.02, ..., 0.99; trapezoidal rule as in mada::AUC.default).
+ * Returns NaN when the curve is undefined (a between-study variance of zero).
+ */
 function computeAUCProper(mu1, mu2, tau2_1, tau2_2, rho) {
-  // Guard against NaN inputs (B10 fix)
-  if (!isFinite(mu1) || !isFinite(mu2) || !isFinite(tau2_1) || !isFinite(tau2_2) || !isFinite(rho)) {
-    console.warn('computeAUCProper received non-finite inputs');
-    return NaN;
-  }
-  const nPoints = 100;
-  let auc = 0;
-  let prevFPR = 0;
-  let prevSens = 1;
-  for (let i = 0; i <= nPoints; i++) {
-    const fpr = i / nPoints; // 1 - specificity
-    const beta = Math.sqrt(tau2_1 / Math.max(0.001, tau2_2));
-    if (fpr > 0 && fpr < 1) {
-      const logitFPR = Math.log(fpr / (1 - fpr));
-      // E-01: Correct SROC formula — conditional E[logit(Sens)|Spec] uses logit(Spec) = -logitFPR
-      // E[logit(Sens)] = mu1 + rho*sqrt(tau2_1/tau2_2) * (logit(Spec) - mu2)
-      //                = mu1 - rho*sqrt(tau2_1/tau2_2) * (logitFPR + mu2)
-      const logitSens = mu1 - beta * rho * (logitFPR + mu2);
-      const sens = invLogit(logitSens);
-      auc += 0.5 * (prevSens + sens) * (fpr - prevFPR);
-      prevFPR = fpr;
-      prevSens = sens;
-    }
-  }
-  if (auc < 0.5 || auc > 1.0) {
-    console.warn(`AUC ${auc.toFixed(4)} outside expected [0.5, 1.0]; clamping`);
-  }
-  return Math.max(0.5, Math.min(1.0, auc));
+  const h = hsrocFromBivariate(mu1, mu2, tau2_1, tau2_2, rho);
+  if (!h) return NaN;
+  const n = 99;
+  const s = [];
+  for (let i = 1; i <= n; i++) s.push(srocRGSens(h, i / 100));
+  let inner = 0;
+  for (let i = 1; i < n - 1; i++) inner += s[i];
+  return (s[0] / 2 + inner + s[n - 1] / 2) / n;
 }
 
 /**
@@ -5755,147 +5786,39 @@ function hsrocModel(studies, options = {}) {
   if (n < 2) {
     throw new Error('Minimum 2 studies required for HSROC model');
   }
-  const confLevel = options.confLevel || (typeof document !== 'undefined' && document.getElementById('confLevel') ? parseFloat(document.getElementById('confLevel').value) : 0.95);
-
-  // Edge case handling
-  if (n < 4) {
-    console.warn('WARNING: HSROC requires minimum 4 studies for stable estimation');
-  }
-
-  const D = studies.map(d => d.logitSens + d.logitSpec);
-  const S = studies.map(d => d.logitSens - d.logitSpec);
-  const varD = studies.map(d => d.varLogitSens + d.varLogitSpec);
-  const varS = studies.map(d => d.varLogitSens + d.varLogitSpec);
-  const wD = varD.map(v => 1/v);
-  const wS = varS.map(v => 1/v);
-  const sumWD = wD.reduce((a,b) => a+b, 0);
-  const sumWS = wS.reduce((a,b) => a+b, 0);
-  const Lambda = D.reduce((s,d,i) => s + d*wD[i], 0) / sumWD;
-  const Theta = S.reduce((s,t,i) => s + t*wS[i], 0) / sumWS;
-  const Q_D = D.reduce((s,d,i) => s + wD[i] * Math.pow(d - Lambda, 2), 0);
-  const Q_S = S.reduce((s,t,i) => s + wS[i] * Math.pow(t - Theta, 2), 0);
-  const C_D = sumWD - wD.reduce((s,w) => s + w*w, 0) / sumWD;
-  const C_S = sumWS - wS.reduce((s,w) => s + w*w, 0) / sumWS;
-  const sigma2_alpha = Math.max(0, (Q_D - (n-1)) / C_D); // Accuracy variance
-  const sigma2_theta = Math.max(0, (Q_S - (n-1)) / C_S); // Threshold variance
-  const wStarD = varD.map(v => 1 / (v + sigma2_alpha));
-  const wStarS = varS.map(v => 1 / (v + sigma2_theta));
-  const sumWStarD = wStarD.reduce((a,b) => a+b, 0);
-  const sumWStarS = wStarS.reduce((a,b) => a+b, 0);
-  const LambdaRE = D.reduce((s,d,i) => s + d*wStarD[i], 0) / sumWStarD;
-  const ThetaRE = S.reduce((s,t,i) => s + t*wStarS[i], 0) / sumWStarS;
-  const seLambda = Math.sqrt(1 / sumWStarD);
-  const seTheta = Math.sqrt(1 / sumWStarS);
-  let beta = 0;
-  let seBeta = NaN;
-  const sumWStar_DS = D.reduce((s,d,i) => s + wStarD[i] * d * S[i], 0);
-  const sumWStar_S2 = S.reduce((s,t,i) => s + wStarS[i] * t * t, 0);
-  const sumWStar_S = S.reduce((s,t,i) => s + wStarS[i] * t, 0);
-  const betaDenom = sumWStar_S2 - sumWStar_S*sumWStar_S/sumWStarS;
-  if (betaDenom > 0.01) {
-    beta = (sumWStar_DS - LambdaRE * sumWStar_S) / betaDenom;
-    // SE of beta from regression theory: SE = sqrt(1/SSx) where SSx is the denominator
-    seBeta = Math.sqrt(1 / betaDenom);
-  }
-  beta = Math.max(-2, Math.min(2, beta));
-  const mu1 = (LambdaRE + ThetaRE) / 2;
-  const mu2 = (LambdaRE - ThetaRE) / 2;
-  // Cov(Lambda, Theta) from study-level covariance between D and S
-  // D_i = logitSens + logitSpec, S_i = logitSens - logitSpec
-  // Cov(D_i, S_i) = Var(logitSens_i) - Var(logitSpec_i) (assuming independence of logits)
-  const covLambdaTheta = studies.reduce((s, d, i) =>
-    s + wStarD[i] * wStarD[i] * (d.varLogitSens - d.varLogitSpec), 0) / (sumWStarD * sumWStarD);
-  // Var(mu1) = (Var(Lambda) + Var(Theta) + 2*Cov(Lambda,Theta)) / 4
-  // Var(mu2) = (Var(Lambda) + Var(Theta) - 2*Cov(Lambda,Theta)) / 4
-  const varLambda = seLambda * seLambda;
-  const varTheta = seTheta * seTheta;
-  const seMu1 = Math.sqrt(Math.max(0, (varLambda + varTheta + 2 * covLambdaTheta) / 4));
-  const seMu2 = Math.sqrt(Math.max(0, (varLambda + varTheta - 2 * covLambdaTheta) / 4));
-  // Cov(mu1, mu2) = (Var(Lambda) - Var(Theta)) / 4 (from linear combination formula)
-  const covMu12 = (varLambda - varTheta) / 4;
-  const sens = invLogit(mu1);
-  const spec = invLogit(mu2);
-  // Guard against division by zero for perfect sens/spec
-  const sensLR = Math.max(0.001, Math.min(0.999, sens));
-  const specLR = Math.max(0.001, Math.min(0.999, spec));
-  const plr = sensLR / (1 - specLR);
-  const nlr = (1 - sensLR) / specLR;
-  const dor = Math.exp(LambdaRE);
-  const alpha = 1 - confLevel;
-  // E2-02: Use HKSJ-consistent critical value (t for k<30, z for k>=30) — matches bivariate model
-  const critVal = n >= 30 ? qnorm(1 - alpha/2) : qt(1 - alpha/2, Math.max(1, n - 2));
-  let logLik = 0;
-  for (let i = 0; i < n; i++) {
-    const eD = D[i] - LambdaRE;
-    const VD = varD[i] + sigma2_alpha;
-    logLik -= 0.5 * (Math.log(VD) + eD*eD/VD);
-    // Include S (threshold) dimension for complete log-likelihood
-    const eS = S[i] - ThetaRE;
-    const VS = varS[i] + sigma2_theta;
-    logLik -= 0.5 * (Math.log(VS) + eS*eS/VS);
-  }
-  const k = 4;
-  const AIC = -2 * logLik + 2 * k;
-  const BIC = -2 * logLik + k * Math.log(n);
+  // Without covariates the HSROC model is a reparameterisation of the bivariate model
+  // (Harbord et al. 2007). Fit the bivariate model and report the HSROC parameters it
+  // implies, as mada::reitsma does, so the HSROC and bivariate tabs agree exactly.
+  const biv = bivariateGLMM(studies, { ...options, bootstrap: false });
+  const mu1 = biv.parameters[0].estimate;
+  const mu2 = biv.parameters[1].estimate;
+  const { tau2_sens, tau2_spec, rho } = biv.heterogeneity;
+  const h = hsrocFromBivariate(mu1, mu2, tau2_sens, tau2_spec, rho);
+  const warnings = Array.isArray(biv.warnings) ? [...biv.warnings] : [];
+  if (n < 4) warnings.push('HSROC parameters are unstable with fewer than 4 studies');
+  if (!h) warnings.push('A between-study variance is zero, so the HSROC shape (beta) and the SROC curve are undefined');
+  const hs = h || { Lambda: NaN, Theta: NaN, beta: NaN, sigma2_theta: NaN, sigma2_alpha: NaN };
+  const note = 'derived from the bivariate fit';
   return {
-    type: 'hsroc-dl',
-    converged: true, // DL moment estimator is non-iterative
-    iterations: 1,
-    logLik, AIC, BIC,
-    nStudies: n,
-    totalN: studies.reduce((s,d) => s + (d.n || (d.tp + d.fp + d.fn + d.tn)), 0),
-    summary: {
-      sens, spec, plr, nlr, dor,
-      sensCI: [invLogit(mu1 - critVal*seMu1), invLogit(mu1 + critVal*seMu1)],
-      specCI: [invLogit(mu2 - critVal*seMu2), invLogit(mu2 + critVal*seMu2)],
-      dorCI: [Math.exp(LambdaRE - critVal*seLambda), Math.exp(LambdaRE + critVal*seLambda)],
-      // R3-04: PI variance uses mu1/mu2 between-study variance, not D/S variance
-      // mu1=(Lambda+Theta)/2 → tau2_mu1 = (sigma2_alpha + sigma2_theta)/4
-      // mu2=(Lambda-Theta)/2 → tau2_mu2 = (sigma2_alpha + sigma2_theta)/4
-      sensPredCI: [invLogit(mu1 - qt(1 - alpha/2, Math.max(1, n-2)) * Math.sqrt(seMu1*seMu1 + (sigma2_alpha + sigma2_theta)/4)),
-                   invLogit(mu1 + qt(1 - alpha/2, Math.max(1, n-2)) * Math.sqrt(seMu1*seMu1 + (sigma2_alpha + sigma2_theta)/4))],
-      specPredCI: [invLogit(mu2 - qt(1 - alpha/2, Math.max(1, n-2)) * Math.sqrt(seMu2*seMu2 + (sigma2_alpha + sigma2_theta)/4)),
-                   invLogit(mu2 + qt(1 - alpha/2, Math.max(1, n-2)) * Math.sqrt(seMu2*seMu2 + (sigma2_alpha + sigma2_theta)/4))],
-      plrCI: calculateHSROCLikelihoodRatioCI(sens, spec, seMu1, seMu2, covMu12, 'positive', critVal),
-      nlrCI: calculateHSROCLikelihoodRatioCI(sens, spec, seMu1, seMu2, covMu12, 'negative', critVal),
-      // E2-05: Use Phi (normal CDF) instead of logistic sigmoid — Rutter & Gatsonis (2001)
-      auc: normalCDF(LambdaRE / Math.sqrt(2))
-    },
+    ...biv,
+    type: 'hsroc',
+    warnings,
     heterogeneity: {
-      sigma2_alpha,
-      sigma2_theta,
-      Lambda: LambdaRE,
-      Theta: ThetaRE,
-      beta,
-      // R3-06: Compatibility aliases — convert from D/S space to mu1/mu2 (sens/spec) space
-      // mu1=(D+S)/2 → tau2_sens = (sigma2_alpha + sigma2_theta)/4
-      // mu2=(D-S)/2 → tau2_spec = (sigma2_alpha + sigma2_theta)/4
-      tau2_sens: (sigma2_alpha + sigma2_theta) / 4,
-      tau2_spec: (sigma2_alpha + sigma2_theta) / 4,
-      rho: covLambdaTheta / (seLambda * seTheta || 1), // Approximate correlation
-      // HSROC I2 labels: accuracy (D=logDOR) and threshold (S=logitSens-logitSpec)
-      // V9-02 fix: Guard against Q=0 division
-      I2_accuracy: Q_D > 0 ? Math.max(0, (Q_D - (n-1)) / Q_D * 100) : 0,
-      I2_threshold: Q_S > 0 ? Math.max(0, (Q_S - (n-1)) / Q_S * 100) : 0,
-      // Backward compatibility aliases
-      I2_sens: Q_D > 0 ? Math.max(0, (Q_D - (n-1)) / Q_D * 100) : 0, // HSROC accuracy (D) dimension
-      I2_spec: Q_S > 0 ? Math.max(0, (Q_S - (n-1)) / Q_S * 100) : 0 // HSROC threshold (S) dimension
+      ...biv.heterogeneity,
+      Lambda: hs.Lambda,
+      Theta: hs.Theta,
+      beta: hs.beta,
+      sigma2_alpha: hs.sigma2_alpha,
+      sigma2_theta: hs.sigma2_theta
     },
     parameters: [
-      { name: 'Lambda (accuracy)', estimate: LambdaRE, se: seLambda, pvalue: 2*(1-pnorm(Math.abs(LambdaRE/seLambda))) },
-      { name: 'Theta (threshold)', estimate: ThetaRE, se: seTheta, pvalue: 2*(1-pnorm(Math.abs(ThetaRE/seTheta))) },
-      { name: 'beta (shape)', estimate: beta, se: seBeta, pvalue: isNaN(seBeta) ? NaN : 2*(1-pnorm(Math.abs(beta/seBeta))) },
-      // E2-07: DL moment estimator is non-iterative — no Hessian/Fisher matrix, so SEs not available
-      { name: 'sigma²_alpha (DL)', estimate: sigma2_alpha, se: NaN, pvalue: NaN },
-      { name: 'sigma²_theta (DL)', estimate: sigma2_theta, se: NaN, pvalue: NaN }
+      { name: 'Lambda (accuracy)', estimate: hs.Lambda, se: NaN, pvalue: NaN, note },
+      { name: 'Theta (threshold)', estimate: hs.Theta, se: NaN, pvalue: NaN, note },
+      { name: 'beta (shape)', estimate: hs.beta, se: NaN, pvalue: NaN, note },
+      { name: 'sigma\u00b2_alpha (accuracy)', estimate: hs.sigma2_alpha, se: NaN, pvalue: NaN, note },
+      { name: 'sigma\u00b2_theta (threshold)', estimate: hs.sigma2_theta, se: NaN, pvalue: NaN, note }
     ],
-    // R1-06: Compatibility fields for code that expects bivariate-style output
-    varCovar: { varMu1: seMu1*seMu1, varMu2: seMu2*seMu2, covMu12 },
-    weights: (() => {
-      const totalW = wStarD.reduce((a,b) => a+b, 0);
-      return wStarD.map(w => w / totalW * 100);
-    })(),
-    studies: studies.map((s, i) => ({ ...s, weight: wStarD[i] / wStarD.reduce((a,b) => a+b, 0) * 100 }))
+    bivariateParameters: biv.parameters
   };
 }
 
@@ -6402,7 +6325,12 @@ function deeksTest(studies) {
     console.warn('NOTE: Deeks test has limited power with <10 studies. Interpret with caution.');
   }
 
-  const ess = studies.map(d => 4 * d.diseased * d.healthy / d.n);
+  // Effective sample size 4*n1*n0/(n1+n0); accept getStudyData() or transformStudyData() field names
+  const ess = studies.map(d => {
+    const n1 = d.diseased ?? d.nDiseased ?? (d.tp + d.fn);
+    const n0 = d.healthy ?? d.nHealthy ?? (d.fp + d.tn);
+    return 4 * n1 * n0 / (n1 + n0);
+  });
   const invSqrtESS = ess.map(e => 1 / Math.sqrt(e));
   const logDOR = studies.map(d => d.logDOR);
   const meanX = invSqrtESS.reduce((a,b) => a+b, 0) / n;
@@ -6418,10 +6346,11 @@ function deeksTest(studies) {
     ssXX += weights[i] * Math.pow(invSqrtESS[i] - wMeanX, 2);
     ssYY += weights[i] * Math.pow(logDOR[i] - wMeanY, 2);
   }
-  // B02 fix: Guard against division by zero when all ESS are identical
+  // B02 fix: when all ESS are (nearly) identical the slope is not estimable (R's lm() reports it as aliased),
+  // so no slope, t or p value is reported.
   if (ssXX < 1e-10) {
     return {
-      slope: 0, intercept: meanY, seSlope: NaN, t: 0, tStatistic: 0, pValue: 1,
+      slope: NaN, intercept: meanY, seSlope: NaN, t: NaN, tStatistic: NaN, pValue: NaN,
       x: invSqrtESS, logDOR, ess, significant: false, n,
       lowPowerWarning: 'Cannot compute Deeks test - no variance in effective sample sizes'
     };
@@ -6430,7 +6359,8 @@ function deeksTest(studies) {
   const intercept = wMeanY - slope * wMeanX;
   const yPred = invSqrtESS.map(x => intercept + slope * x);
   const residSS = logDOR.reduce((s,y,i) => s + weights[i] * Math.pow(y - yPred[i], 2), 0);
-  const residSE = Math.sqrt(residSS / (sumW * (1 - 2/n)));
+  // Weighted least squares (as R's lm(weights = ESS)): residual variance = sum(w*e^2)/(n-2)
+  const residSE = Math.sqrt(residSS / (n - 2));
   const seSlope = residSE / Math.sqrt(ssXX);
   const t = slope / seSlope;
   const pValue = 2 * (1 - pt(Math.abs(t), n - 2));
@@ -6793,7 +6723,7 @@ function updateResultsUI(r) {
       <div class="stat-label">DOR</div>
     </div>
     <div class="stat-card">
-      <div class="stat-value">${(s.auc*100).toFixed(1)}%</div>
+      <div class="stat-value">${fmtAUCPct(s.auc)}</div>
       <div class="stat-label">AUC</div>
     </div>
   `);
@@ -6878,7 +6808,7 @@ function updateResultsUI(r) {
     const pval = !isNaN(param.pvalue) && param.pvalue < 0.001 ? '<0.001' : (!isNaN(param.pvalue) ? param.pvalue.toFixed(4) : '—');
     return `<tr>
       <td>${escapeHTML(param.name)}</td>
-      <td class="mono">${param.estimate.toFixed(4)}</td>
+      <td class="mono">${Number.isFinite(param.estimate) ? param.estimate.toFixed(4) : 'not estimable'}</td>
       <td class="mono">${!isNaN(param.se) ? param.se.toFixed(4) : '—'}</td>
       <td class="mono">${ci}</td>
       <td class="mono">${pval}</td>
@@ -6893,9 +6823,9 @@ function updateResultsUI(r) {
     hetRows.push(`<tr><td>tau (Sensitivity)</td><td class="mono">${Math.sqrt(h.tau2_sens).toFixed(4)}</td><td>—</td><td>${interpretTau(Math.sqrt(h.tau2_sens))}</td></tr>`);
     hetRows.push(`<tr><td>tau (Specificity)</td><td class="mono">${Math.sqrt(h.tau2_spec).toFixed(4)}</td><td>—</td><td>${interpretTau(Math.sqrt(h.tau2_spec))}</td></tr>`);
   }
-  const isHSROC = r.type === 'hsroc-dl';
-  const i2Label1 = isHSROC ? 'I² (Accuracy / logDOR)' : 'I² (Sensitivity)';
-  const i2Label2 = isHSROC ? 'I² (Threshold)' : 'I² (Specificity)';
+  // HSROC results are derived from the bivariate fit, so I² is always for sensitivity and specificity.
+  const i2Label1 = 'I² (Sensitivity)';
+  const i2Label2 = 'I² (Specificity)';
   hetRows.push(`<tr><td>${i2Label1}</td><td class="mono">${h.I2_sens.toFixed(1)}%</td><td>—</td><td>${interpretI2(h.I2_sens)}</td></tr>`);
   hetRows.push(`<tr><td>${i2Label2}</td><td class="mono">${h.I2_spec.toFixed(1)}%</td><td>—</td><td>${interpretI2(h.I2_spec)}</td></tr>`);
   if (h.rho !== undefined) {
@@ -7281,16 +7211,15 @@ function generateEllipse(cx, cy, rx, ry, rho, n) {
   return { x, y };
 }
 function generateSROCCurve(r) {
+  // Rutter-Gatsonis SROC curve (as mada::sroc.reitsma), consistent with the reported AUC.
   const x = [], y = [];
-  const { parameters: p, heterogeneity: h } = r;
-  const mu1 = p[0].estimate;
-  const mu2 = p[1].estimate;
-  for (let fpr = 0.01; fpr <= 0.99; fpr += 0.01) {
-    const logitFPR = logit(fpr);
-    // E-01: Correct sign — E[logit(Sens)|FPR] = mu1 - rho*sqrt(tau2_1/tau2_2)*(logitFPR + mu2)
-    const logitSens = mu1 - (h.rho ?? 0) * Math.sqrt((h.tau2_sens ?? 0.01) / (h.tau2_spec ?? 0.01)) * (logitFPR + mu2);
-    const sens = invLogit(logitSens);
-    if (sens >= 0 && sens <= 1) {
+  const { summary: s, heterogeneity: h } = r;
+  const hs = hsrocFromBivariate(logit(s.sens), logit(s.spec), h.tau2_sens, h.tau2_spec, h.rho);
+  if (!hs) return { x, y };
+  for (let i = 1; i <= 99; i++) {
+    const fpr = i / 100;
+    const sens = srocRGSens(hs, fpr);
+    if (Number.isFinite(sens)) {
       x.push(fpr);
       y.push(sens);
     }
@@ -7665,7 +7594,7 @@ Summary Estimates (95% CI):
 - Positive LR: ${s.plr.toFixed(2)} [${s.plrCI[0].toFixed(2)}-${s.plrCI[1].toFixed(2)}]
 - Negative LR: ${s.nlr.toFixed(3)} [${s.nlrCI[0].toFixed(3)}-${s.nlrCI[1].toFixed(3)}]
 - DOR: ${s.dor.toFixed(1)} [${s.dorCI[0].toFixed(1)}-${s.dorCI[1].toFixed(1)}]
-- AUC: ${(s.auc*100).toFixed(1)}%
+- AUC: ${fmtAUCPct(s.auc)}
 Heterogeneity:
 - I² (Sensitivity): ${r.heterogeneity.I2_sens.toFixed(1)}%
 - I² (Specificity): ${r.heterogeneity.I2_spec.toFixed(1)}%
@@ -7684,7 +7613,7 @@ function exportResultsCSV() {
   csv += `Positive_LR,${r.summary.plr},${r.summary.plrCI[0]},${r.summary.plrCI[1]}\n`;
   csv += `Negative_LR,${r.summary.nlr},${r.summary.nlrCI[0]},${r.summary.nlrCI[1]}\n`;
   csv += `DOR,${r.summary.dor},${r.summary.dorCI[0]},${r.summary.dorCI[1]}\n`;
-  csv += `AUC,${r.summary.auc},,\n`;
+  csv += `AUC,${Number.isFinite(r.summary.auc) ? r.summary.auc : 'not estimable'},,\n`;
   csv += `I2_Sensitivity,${r.heterogeneity.I2_sens},,\n`;
   csv += `I2_Specificity,${r.heterogeneity.I2_spec},,\n`;
   downloadFile(csv, 'dta_results.csv', 'text/csv');
@@ -10580,7 +10509,7 @@ A bivariate random-effects meta-analysis was performed using the hierarchical mo
 - Harbord test for small-study effects (DTA-specific)
 **Quality assessment:**
 - QUADAS-2 tool for methodological quality
-All analyses were performed using DTA Meta-Analysis Pro v4.9.2.
+All analyses were performed using DTA Meta-Analysis Pro v4.9.3.
 `
     });
   }
@@ -10842,7 +10771,7 @@ function downloadHTMLReport(content, title) {
     html += `<h2>${escapeHTML(section.title || '')}</h2>`;
     html += formatReportSectionContent(section.content);
   });
-  html += `<hr><p style="text-align:center;color:#888;">Generated by DTA Meta-Analysis Pro v4.9.2</p></body></html>`;
+  html += `<hr><p style="text-align:center;color:#888;">Generated by DTA Meta-Analysis Pro v4.9.3</p></body></html>`;
   downloadFile(html, `${title.replace(/\s+/g, '_')}.html`, 'text/html');
 }
 function downloadMarkdownReport(content, title) {
@@ -10850,7 +10779,7 @@ function downloadMarkdownReport(content, title) {
   content.sections.forEach(section => {
     md += `## ${section.title}\n\n${section.content}\n\n`;
   });
-  md += `---\n\n*Generated by DTA Meta-Analysis Pro v4.9.2*\n`;
+  md += `---\n\n*Generated by DTA Meta-Analysis Pro v4.9.3*\n`;
   downloadFile(md, `${title.replace(/\s+/g, '_')}.md`, 'text/markdown');
 }
 
@@ -10864,7 +10793,7 @@ function downloadWordReport(content, title) {
     doc += `<h2>${escapeHTML(section.title || '')}</h2>`;
     doc += formatReportSectionContent(section.content);
   });
-  doc += `<hr><p>Generated by DTA Meta-Analysis Pro v4.9.2</p></body></html>`;
+  doc += `<hr><p>Generated by DTA Meta-Analysis Pro v4.9.3</p></body></html>`;
   downloadFile(`\ufeff${doc}`, `${title.replace(/\s+/g, '_')}.doc`, 'application/msword');
 }
 
@@ -14022,7 +13951,7 @@ function generateDashboard() {
           <div class="stat-label">DOR</div>
         </div>
         <div class="stat-card">
-          <div class="stat-value" style="font-size:1.8rem;">${(auc * 100).toFixed(0)}%</div>
+          <div class="stat-value" style="font-size:1.8rem;">${fmtAUCPct(auc, 0)}</div>
           <div class="stat-label">AUC</div>
         </div>
       </div>
@@ -14041,7 +13970,7 @@ function generateDashboard() {
         </div>
       </div>
       <div style="text-align:center;font-size:0.85rem;color:var(--text-secondary);margin-top:1rem;">
-        Based on ${State.studies.length} studies | Generated by DTA Meta-Analysis Pro v4.9.2</div>
+        Based on ${State.studies.length} studies | Generated by DTA Meta-Analysis Pro v4.9.3</div>
     </div>
   `;
   document.getElementById('dashboardOutput').innerHTML = html;
@@ -17057,7 +16986,7 @@ function runNetworkDTA() {
       <td>${(r.sens * 100).toFixed(1)}% [${(r.sensCI[0]*100).toFixed(1)}, ${(r.sensCI[1]*100).toFixed(1)}]</td>
       <td>${(r.spec * 100).toFixed(1)}% [${(r.specCI[0]*100).toFixed(1)}, ${(r.specCI[1]*100).toFixed(1)}]</td>
       <td>${r.dor.toFixed(2)}</td>
-      <td>${(r.auc * 100).toFixed(1)}%</td>
+      <td>${fmtAUCPct(r.auc)}</td>
     </tr>`;
   });
   html += '</tbody></table>';
@@ -17079,7 +17008,7 @@ function runNetworkDTA() {
                       .sort((a, b) => b.auc - a.auc);
   html += '<ol>';
   ranked.forEach((r, i) => {
-    html += `<li><strong>${escapeHTML(r.test)}</strong>: AUC = ${(r.auc * 100).toFixed(1)}%</li>`;
+    html += `<li><strong>${escapeHTML(r.test)}</strong>: AUC = ${fmtAUCPct(r.auc)}</li>`;
   });
   html += '</ol>';
   document.getElementById('networkDTAResults').innerHTML = html;
@@ -22651,7 +22580,7 @@ function generatePublicationTable() {
           <tr><td style="padding:8px;">Positive LR</td><td style="text-align:center;">${pooled.summary.plr.toFixed(2)}</td><td style="text-align:center;">${pooled.summary.plrCI ? pooled.summary.plrCI[0].toFixed(2) + '–' + pooled.summary.plrCI[1].toFixed(2) : '—'}</td></tr>
           <tr><td style="padding:8px;">Negative LR</td><td style="text-align:center;">${pooled.summary.nlr.toFixed(3)}</td><td style="text-align:center;">${pooled.summary.nlrCI ? pooled.summary.nlrCI[0].toFixed(3) + '–' + pooled.summary.nlrCI[1].toFixed(3) : '—'}</td></tr>
           <tr><td style="padding:8px;">Diagnostic OR</td><td style="text-align:center;">${pooled.summary.dor.toFixed(1)}</td><td style="text-align:center;">${pooled.summary.dorCI ? pooled.summary.dorCI[0].toFixed(1) + '–' + pooled.summary.dorCI[1].toFixed(1) : '—'}</td></tr>
-          <tr><td style="padding:8px;">AUC</td><td style="text-align:center;">${pooled.summary.auc.toFixed(3)}</td><td style="text-align:center;">—</td></tr>
+          <tr><td style="padding:8px;">AUC</td><td style="text-align:center;">${fmtAUC(pooled.summary.auc)}</td><td style="text-align:center;">—</td></tr>
         </tbody>
       </table>
     `;
@@ -22701,7 +22630,7 @@ function generateMethodsSection() {
         Publication bias was evaluated using Deeks' funnel plot asymmetry test (Deeks et al., 2005).
       </p>
       <p style="text-indent:2em;margin-top:1em;">
-        All analyses were performed using DTA Meta-Analysis Pro v4.9.2.
+        All analyses were performed using DTA Meta-Analysis Pro v4.9.3.
         Statistical significance was set at p < 0.05 (p < 0.10 for Deeks' test, per Cochrane guidance).
       </p>
     </div>
@@ -22727,7 +22656,7 @@ function generateResultsSection() {
       <p style="text-indent:2em;margin-top:1em;">
         The positive likelihood ratio was ${(pooled.summary.sens / (1 - pooled.summary.spec)).toFixed(2)} and the negative likelihood ratio
         was ${((1 - pooled.summary.sens) / pooled.summary.spec).toFixed(3)}. The diagnostic odds ratio was ${pooled.summary.dor.toFixed(1)}
-        and the area under the SROC curve was ${pooled.summary.auc.toFixed(3)}.
+        and the area under the SROC curve was ${fmtAUC(pooled.summary.auc)}.
       </p>
     </div>
   `;
@@ -24453,7 +24382,7 @@ function generateFullRScript() {
   }
   let rCode = `# ============================================
 # Complete Reproducible Analysis Script
-# Generated by DTA Meta-Analysis Pro v4.9.2
+# Generated by DTA Meta-Analysis Pro v4.9.3
 # ============================================
 #
 # This script reproduces the DTA Pro analysis in R
@@ -24918,7 +24847,7 @@ function generateValidationReport() {
   let report = `
     <div style="max-width:900px;margin:auto;font-family:Georgia,serif;">
       <h2 style="text-align:center;">Statistical Validation Report</h2>
-      <h4 style="text-align:center;color:#666;">DTA Meta-Analysis Pro v4.9.2</h4>
+      <h4 style="text-align:center;color:#666;">DTA Meta-Analysis Pro v4.9.3</h4>
       <hr>
       <h4>1. Data Summary</h4>
       <p>Number of studies: <strong>${k}</strong></p>
@@ -25596,22 +25525,15 @@ const updateStudyTableFast = debounce(function() {
   tbody.appendChild(fragment);
 }, 100);
 function generateSROCPointsFast(results, nPoints = 100) {
-  // E-01b: Use conditional expectation formula consistent with computeAUCProper
+  // Rutter-Gatsonis SROC curve, consistent with generateSROCCurve and computeAUCProper
   const { sens, spec } = results.summary;
-  const mu1 = Math.log(sens / (1 - sens));
-  const mu2 = Math.log(spec / (1 - spec));
-  const tau2_1 = results.heterogeneity?.tau2_sens ?? 0.01;
-  const tau2_2 = results.heterogeneity?.tau2_spec ?? 0.01;
-  const rho = results.heterogeneity?.rho ?? 0;
-  const beta = Math.sqrt(tau2_1 / Math.max(0.001, tau2_2));
+  const h = results.heterogeneity || {};
+  const hs = hsrocFromBivariate(logit(sens), logit(spec), h.tau2_sens, h.tau2_spec, h.rho);
   const points = new Float64Array(nPoints * 2);
   for (let i = 0; i < nPoints; i++) {
     const fpr = 0.01 + 0.98 * i / (nPoints - 1);
-    const logitFPR = Math.log(fpr / (1 - fpr));
-    // E[logit(Sens)|FPR] = mu1 - rho*sqrt(tau2_1/tau2_2)*(logitFPR + mu2)
-    const logitSens = mu1 - beta * rho * (logitFPR + mu2);
     points[i * 2] = fpr;
-    points[i * 2 + 1] = 1 / (1 + Math.exp(-logitSens)); // Sens
+    points[i * 2 + 1] = hs ? srocRGSens(hs, fpr) : NaN; // Sens
   }
   return points;
 }
@@ -26395,7 +26317,7 @@ async function generatePDFReport() {
   const plr = results.summary.plr || sens / (1 - spec);
   const nlr = results.summary.nlr || (1 - sens) / spec;
   const dor = results.summary.dor || (sens * spec) / ((1 - sens) * (1 - spec));
-  const auc = results.summary.auc || 0;
+  const auc = results.summary.auc;
   const youdenJ = sens + spec - 1;
 
   let html = '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>DTA Meta-Analysis Report</title>';
@@ -26423,14 +26345,14 @@ async function generatePDFReport() {
   html += '<h1>Diagnostic Test Accuracy<br>Meta-Analysis Report</h1>';
   html += '<p style="text-align:center;color:#718096;font-size:12pt;">Comprehensive Statistical Analysis</p>';
   html += '<p style="text-align:center;color:#718096;">Generated: ' + new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) + '</p>';
-  html += '<p style="text-align:center;color:#718096;">DTA Meta-Analysis Pro v4.9.2</p>';
+  html += '<p style="text-align:center;color:#718096;">DTA Meta-Analysis Pro v4.9.3</p>';
 
   // Executive Summary
   html += '<div class="key-finding">';
   html += '<h3 style="margin-top:0;">Key Findings</h3>';
   html += '<p><strong>Pooled Sensitivity:</strong> ' + (sens * 100).toFixed(1) + '% (95% CI: ' + (results.summary.sensCI[0] * 100).toFixed(1) + '–' + (results.summary.sensCI[1] * 100).toFixed(1) + '%)</p>';
   html += '<p><strong>Pooled Specificity:</strong> ' + (spec * 100).toFixed(1) + '% (95% CI: ' + (results.summary.specCI[0] * 100).toFixed(1) + '–' + (results.summary.specCI[1] * 100).toFixed(1) + '%)</p>';
-  html += '<p><strong>Area Under SROC Curve:</strong> ' + (auc * 100).toFixed(1) + '%</p>';
+  html += '<p><strong>Area Under SROC Curve:</strong> ' + fmtAUCPct(auc) + '</p>';
   html += '</div>';
 
   // Section 1: Summary Statistics
@@ -26441,7 +26363,7 @@ async function generatePDFReport() {
   html += '<tr><td>Positive Likelihood Ratio (LR+)</td><td>' + plr.toFixed(2) + (results.summary.plrCI ? ' (95% CI: ' + results.summary.plrCI[0].toFixed(2) + '–' + results.summary.plrCI[1].toFixed(2) + ')' : '') + '</td></tr>';
   html += '<tr><td>Negative Likelihood Ratio (LR−)</td><td>' + nlr.toFixed(3) + (results.summary.nlrCI ? ' (95% CI: ' + results.summary.nlrCI[0].toFixed(3) + '–' + results.summary.nlrCI[1].toFixed(3) + ')' : '') + '</td></tr>';
   html += '<tr><td>Diagnostic Odds Ratio (DOR)</td><td>' + dor.toFixed(1) + (results.summary.dorCI ? ' (95% CI: ' + results.summary.dorCI[0].toFixed(1) + '–' + results.summary.dorCI[1].toFixed(1) + ')' : '') + '</td></tr>';
-  html += '<tr><td>Area Under SROC Curve (AUC)</td><td>' + (auc * 100).toFixed(1) + '%</td></tr>';
+  html += '<tr><td>Area Under SROC Curve (AUC)</td><td>' + fmtAUCPct(auc) + '</td></tr>';
   html += '<tr><td>Youden Index (J)</td><td>' + youdenJ.toFixed(3) + '</td></tr>';
   html += '</table>';
 
@@ -26628,7 +26550,7 @@ async function generatePDFReport() {
   html += '<p><strong>Publication bias:</strong> Potential publication bias was assessed using Deeks\' funnel plot asymmetry test, which regresses the log diagnostic odds ratio against the inverse of the square root of effective sample size (Deeks et al., 2005).</p>';
 
   html += '<h3>6.3 Software</h3>';
-  html += '<p>All analyses were performed using DTA Meta-Analysis Pro v4.9.2. Statistical significance was set at α = 0.05 for all tests except publication bias assessment (α = 0.10). The application implements methods validated against the R mada package (Doebler &amp; Holling, 2015).</p>';
+  html += '<p>All analyses were performed using DTA Meta-Analysis Pro v4.9.3. Statistical significance was set at α = 0.05 for all tests except publication bias assessment (α = 0.10). The application implements methods validated against the R mada package (Doebler &amp; Holling, 2015).</p>';
 
   // Section 7: References
   html += '<h2>7. References</h2>';
@@ -26644,7 +26566,7 @@ async function generatePDFReport() {
 
   // Footer
   html += '<div class="footer">';
-  html += '<p><strong>Generated by DTA Meta-Analysis Pro v4.9.2</strong></p>';
+  html += '<p><strong>Generated by DTA Meta-Analysis Pro v4.9.3</strong></p>';
   html += '<p>This report was automatically generated. Please verify all values and supplement with appropriate forest plots, SROC curves, and funnel plots.</p>';
   html += '<p>For validation purposes, R code to reproduce these results is available in the application (Validate → R Validation Code).</p>';
   html += '<p>Report generated: ' + new Date().toISOString() + '</p>';
