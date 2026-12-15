@@ -4430,6 +4430,7 @@ const pchisq = (x, df) => {
 };
 // Student t CDF without jStat (offline use): exact, via the regularised incomplete beta function
 const ptExact = (t, df) => {
+  if (Number.isNaN(t)) return NaN;
   if (!Number.isFinite(t)) return t > 0 ? 1 : 0;
   return t >= 0 ? tCDF(t, df) : 1 - tCDF(-t, df);
 };
@@ -4437,7 +4438,10 @@ const qt = (p, df) => {
   if (typeof jStat !== 'undefined') return jStat.studentt.inv(p, df);
   // Offline fallback: invert the exact CDF by bisection (Cornish-Fisher start was only approximate)
   if (!(p > 0 && p < 1) || !(df > 0)) return NaN;
-  let lo = -1e3, hi = 1e3;
+  let lo = -1, hi = 1;
+  while (ptExact(lo, df) > p && Number.isFinite(lo)) lo *= 2;
+  while (ptExact(hi, df) < p && Number.isFinite(hi)) hi *= 2;
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return NaN;
   for (let i = 0; i < 200; i++) {
     const mid = (lo + hi) / 2;
     if (ptExact(mid, df) < p) lo = mid; else hi = mid;
@@ -5757,16 +5761,14 @@ function interpretHSROCShape(beta) {
 
 /**
  * @function hsrocModel
- * @description HSROC-style Summary ROC Model (DerSimonian-Laird moment estimation)
+ * @description HSROC parameters derived from the bivariate maximum-likelihood fit
  *
- * NOTE: This implements a DL-based moment estimator for HSROC parameters
- * (Lambda, Theta, beta), NOT the full Rutter-Gatsonis hierarchical likelihood model.
- * Variance components are estimated via method-of-moments applied independently
- * to D (=logitSens+logitSpec) and S (=logitSens-logitSpec).
+ * Without covariates, the HSROC parameters (Lambda, Theta, beta and variance
+ * components) are a reparameterisation of the bivariate ML fit (Harbord 2007),
+ * as in mada::calc_hsroc_coef.
  *
  * STATISTICAL REFERENCES:
  * - Rutter CM, Gatsonis CA. Stat Med. 2001;20:2865-2884 (original HSROC model).
- * - DerSimonian R, Laird N. Control Clin Trials. 1986;7:177-188 (moment estimator used here).
  * - Harbord RM, et al. Biostatistics. 2007;8:239-251 (model unification).
  *
  * MODEL PARAMETERS:
@@ -6613,17 +6615,8 @@ function runAnalysisContinue(studies, btn, startTime) {
     results.extended = runExtendedAdvancedAnalysis(studies, results);
     results.validation = buildValidationBundle(results, { modelType, confLevel });
     // Keep a top-level AUC alias for backward compatibility with older UI code
-    if (Number.isFinite(results.summary?.auc)) {
-      results.auc = results.summary.auc;
-    }
+    results.auc = results.summary.auc;
     State.results = results;
-    const pooledAUC = Number.isFinite(results.summary?.auc)
-      ? results.summary.auc
-      : (Number.isFinite(results.auc)
-        ? results.auc
-        : (results.summary.dor > 1
-          ? (1 + Math.sqrt((results.summary.dor - 1) / (results.summary.dor + 1))) / 2
-          : 0.5));
     State.results.pooled = {
       sensitivity: results.summary.sens,
       specificity: results.summary.spec,
@@ -6632,7 +6625,7 @@ function runAnalysisContinue(studies, btn, startTime) {
       plr: results.summary.plr,
       nlr: results.summary.nlr,
       dor: results.summary.dor,
-      auc: pooledAUC
+      auc: results.summary.auc
     };
     State.studies = studies;
     updateResultsUI(results);
@@ -6755,7 +6748,7 @@ function updateResultsUI(r) {
           ${bestModel === 'bivariate' ? '<div class="badge badge-success" style="margin-top:0.5rem;">Best Fit</div>' : ''}
         </div>
         <div class="model-card ${bestModel === 'hsroc' ? 'best' : ''}">
-          <h4>HSROC (DL)</h4>
+          <h4>HSROC (bivariate ML)</h4>
           <div class="metric">AIC: ${fmtAic(hsroc.AIC)}</div>
           <div style="font-size:0.8rem;color:var(--text-secondary);">BIC: ${fmtAic(hsroc.BIC)}</div>
           ${bestModel === 'hsroc' ? '<div class="badge badge-success" style="margin-top:0.5rem;">Best Fit</div>' : ''}
@@ -7783,18 +7776,11 @@ function calculateYoudenIndex(studies, results) {
 }
 function calculatePartialAUC(studies, results, fprRange = [0, 0.2]) {
   const srocPoints = [];
-  const sens = results.summary.sens;
-  const spec = results.summary.spec;
-  // R3-09: ?? preserves tau2=0
-  const tau2_sens = results.heterogeneity?.tau2_sens ?? 0.01;
-  const tau2_spec = results.heterogeneity?.tau2_spec ?? 0.01;
+  const { summary: s, heterogeneity: h = {} } = results;
+  const hs = hsrocFromBivariate(logit(s.sens), logit(s.spec), h.tau2_sens, h.tau2_spec, h.rho);
+  if (!hs) return { error: 'Partial AUC not estimable: SROC shape is undefined' };
   for (let fpr = 0.001; fpr <= 0.999; fpr += 0.002) {
-    const logitFPR = logit(fpr);
-    const expectedSpec = 1 - fpr;
-    const rho = results.heterogeneity?.rho || 0;
-    const logitSens = logit(sens) + rho * Math.sqrt(tau2_sens / tau2_spec) * (logit(expectedSpec) - logit(spec));
-    const tpr = invLogit(logitSens);
-    srocPoints.push({ fpr, tpr: Math.max(0, Math.min(1, tpr)) });
+    srocPoints.push({ fpr, tpr: srocRGSens(hs, fpr) });
   }
   const inRange = srocPoints.filter(p => p.fpr >= fprRange[0] && p.fpr <= fprRange[1]);
   if (inRange.length < 2) return { error: 'Not enough points in specified FPR range' };
@@ -8081,6 +8067,8 @@ function updateAdvancedUI(results) {
         <div class="stat-card"><div class="stat-value">${adv.pAUC.mcclishPAUC.toFixed(3)}</div><div class="stat-label">McClish pAUC</div></div>
         <div class="stat-card"><div class="stat-value">${adv.pAUC.interpretation}</div><div class="stat-label">FPR ${adv.pAUC.fprRange[0]*100}-${adv.pAUC.fprRange[1]*100}%</div></div>
       </div>`;
+  } else if (adv.pAUC?.error) {
+    document.getElementById('paucResults').textContent = adv.pAUC.error;
   }
   if (adv.grade && adv.grade.error == null) {
     const certaintyColors = { 'High': '#198754', 'Moderate': '#ffc107', 'Low': '#fd7e14', 'Very Low': '#dc3545' };
@@ -10469,7 +10457,7 @@ function generateReportContent(title, authors, date) {
   const pooledPLR = pickNumber(summary.plr, pooled.plr);
   const pooledNLR = pickNumber(summary.nlr, pooled.nlr);
   const pooledDOR = pickNumber(summary.dor, pooled.dor);
-  const pooledAUC = pickNumber(summary.auc, pooled.auc);
+  const pooledAUC = 'auc' in summary ? summary.auc : pickNumber(pooled.auc);
   const sensCI = summary.sensCI || pooled.sensitivityCI || pooled.sensCI;
   const specCI = summary.specCI || pooled.specificityCI || pooled.specCI;
   const totalPatients = studies.reduce((sum, s) => sum + (Number(s.tp) || 0) + (Number(s.fp) || 0) + (Number(s.fn) || 0) + (Number(s.tn) || 0), 0);
@@ -10537,7 +10525,7 @@ All analyses were performed using DTA Meta-Analysis Pro v4.9.3.
 | Positive likelihood ratio (LR+) | ${fmtNum(pooledPLR, 2)} |
 | Negative likelihood ratio (LR-) | ${fmtNum(pooledNLR, 3)} |
 | Diagnostic odds ratio (DOR) | ${fmtNum(pooledDOR, 1)} |
-| Area under SROC curve (AUC) | ${fmtNum(pooledAUC, 3)} |
+| Area under SROC curve (AUC) | ${fmtAUC(pooledAUC, 3)} |
 ${Array.isArray(sensCI) && sensCI.length >= 2 ? `| Sensitivity 95% CI | ${fmtPct(Number(sensCI[0]))} to ${fmtPct(Number(sensCI[1]))} |` : ''}
 ${Array.isArray(specCI) && specCI.length >= 2 ? `| Specificity 95% CI | ${fmtPct(Number(specCI[0]))} to ${fmtPct(Number(specCI[1]))} |` : ''}
 `
@@ -10571,7 +10559,7 @@ ${forestRows || '| - | No study-level data available | N/A | N/A |'}
       title: 'SROC Curve',
       content: `
 ### Summary ROC Findings
-- SROC AUC: ${fmtNum(pooledAUC, 3)}
+- SROC AUC: ${fmtAUC(pooledAUC, 3)}
 - Summary operating point: sensitivity ${fmtPct(pooledSens)} and specificity ${fmtPct(pooledSpec)}
 The SROC panel in the app includes the summary point and confidence region for visual assessment of global test discrimination.
 `
@@ -13298,7 +13286,7 @@ function bayesianModelAveraging(studies) {
       bic: biv.BIC, logLik: biv.logLik, nParams: 5
     });
   } catch (e) { /* model failed to converge */ }
-  // Model 2: HSROC (DL moment estimator)
+  // Model 2: HSROC (reparameterised bivariate ML fit)
   try {
     const transformed = transformStudyData(studies);
     const hsroc = hsrocModel(transformed);
@@ -15966,7 +15954,7 @@ function renderComprehensiveValidationReport(report) {
               <tr><td>Link function</td><td>Logit transform</td><td>Logit transform</td></tr>
               <tr><td>CI method</td><td>Wald + HKSJ for k<30</td><td>Wald (z-based)</td></tr>
               <tr><td>Heterogeneity</td><td>Cochran Q, I² (Higgins 2002)</td><td>Q statistic, I²</td></tr>
-              <tr><td>HSROC</td><td>DerSimonian-Laird moments</td><td>metafor::rma() DL</td></tr>
+              <tr><td>HSROC</td><td>Reparameterised bivariate ML fit</td><td>mada::calc_hsroc_coef()</td></tr>
             </tbody>
           </table>
         </div>
@@ -22606,7 +22594,7 @@ function generateMethodsSection() {
     ? ' Confidence intervals were adjusted using the Hartung-Knapp-Sidik-Jonkman (HKSJ) method with a t-distribution (df = k−2) to account for uncertainty in variance estimation with few studies (Hartung & Knapp, 2001).'
     : '';
   const modelDesc = modelType === 'hsroc'
-    ? 'a hierarchical summary ROC (HSROC) model using DerSimonian-Laird moment estimation for variance components (Rutter & Gatsonis, 2001; DerSimonian & Laird, 1986)'
+    ? 'a hierarchical summary ROC (HSROC) model with parameters derived from the bivariate maximum likelihood fit (Rutter & Gatsonis, 2001; Harbord et al., 2007)'
     : modelType === 'auto'
       ? 'an AIC-stacked hierarchical strategy combining bivariate GLMM and HSROC candidates, with automatic AIC-weight selection/averaging and sparse-data override to bivariate centering when zero-cell prevalence is high'
       : modelType === 'both'
