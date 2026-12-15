@@ -23,3 +23,17 @@ components, HSROC parameters and AUC.
 
 The reference values were first taken from the archived mada run of the allmeta DTA SROC
 validation (Zenodo 10.5281/zenodo.23516341) and the allmeta Deeks fixture (R 4.6.0).
+
+## Review regression checks
+
+`node --test tests/review-blockers.test.mjs` exercises the offline page in Chromium
+and regenerates the R references in `.codex-scratch/`. It requires the same
+Playwright dependency as the parity runner, plus locally installed mada and
+jsonlite. Set `RSCRIPT` to the Rscript executable if it is not on PATH.
+
+These checks cover undefined Deeks p values, unavailable AUC in Summary/SROC
+reports, partial AUC using the plotted Rutter-Gatsonis curve, HSROC methods text,
+extreme Student t quantiles, and overflow-free R reference regeneration.
+When the SROC shape is undefined, AUC is reported as "not estimable"; it is not
+replaced with a DOR approximation. HSROC parameters come from the bivariate ML
+fit (Harbord et al., 2007).

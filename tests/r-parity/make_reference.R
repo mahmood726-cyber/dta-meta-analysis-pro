@@ -23,6 +23,7 @@ datasets <- lapply(sets, function(nm) {
 })
 deeks <- lapply(old$deeks, function(c) {
   r <- do.call(rbind, lapply(c$rows, as.data.frame))
+  r[] <- lapply(r, as.double)
   z <- apply(r == 0, 1, any); r[z, ] <- r[z, ] + 0.5
   n1 <- r$tp + r$fn; n0 <- r$fp + r$tn; ess <- 4 * n1 * n0 / (n1 + n0)
   y <- log(r$tp * r$tn / (r$fp * r$fn)); x <- 1 / sqrt(ess)
