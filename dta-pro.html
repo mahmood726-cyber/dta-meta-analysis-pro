@@ -13291,14 +13291,26 @@ function bayesianModelAveraging(studies) {
     });
   } catch (e) { /* model failed to converge */ }
   // HSROC reparameterises the same bivariate ML model: count that family once.
-  // Model 2: Fixed effects (bivariate with tau2 clamped near zero)
+  // Model 2: Fixed effects, with both between-study variances and covariance
+  // constrained to zero. The Gaussian ML solution is inverse-variance pooling.
   try {
-    const fe = bivariateGLMM(studies, { maxIter: 50, bootstrap: false, fixedRho: 0 });
-    // Approximate FE by using its logLik but with 2 params (mu1, mu2 only)
-    const feBIC = -2 * fe.logLik + 2 * Math.log(n);
+    if (n < 2) throw new Error('Minimum 2 studies required for meta-analysis');
+    // Inputs have already received the same continuity correction as the RE fit.
+    const data = studies.map(s => ({
+      y1: Math.log(s.tp / s.fn), y2: Math.log(s.tn / s.fp),
+      v1: 1 / s.tp + 1 / s.fn, v2: 1 / s.tn + 1 / s.fp
+    }));
+    const sumW1 = data.reduce((sum, d) => sum + 1 / d.v1, 0);
+    const sumW2 = data.reduce((sum, d) => sum + 1 / d.v2, 0);
+    const mu1 = data.reduce((sum, d) => sum + d.y1 / d.v1, 0) / sumW1;
+    const mu2 = data.reduce((sum, d) => sum + d.y2 / d.v2, 0) / sumW2;
+    // Match bivariateGLMM's likelihood convention: omit the common -n*log(2*pi).
+    const logLik = -0.5 * data.reduce((sum, d) => sum + Math.log(d.v1 * d.v2)
+      + (d.y1 - mu1) ** 2 / d.v1 + (d.y2 - mu2) ** 2 / d.v2, 0);
+    const feBIC = -2 * logLik + 2 * Math.log(n);
     models.push({
-      name: 'Fixed Effects', sens: fe.summary.sens, spec: fe.summary.spec,
-      bic: feBIC, logLik: fe.logLik, nParams: 2
+      name: 'Fixed Effects', sens: invLogit(mu1), spec: invLogit(mu2),
+      bic: feBIC, logLik, nParams: 2
     });
   } catch (e) { /* model failed */ }
   if (models.length === 0) {
