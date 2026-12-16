@@ -151,7 +151,11 @@ test('R reference generator runs without integer overflow and reproduces committ
       assert.deepEqual(actual.rows, original.rows);
       assert.equal(actual.estimable, original.estimable);
       for (const [key, value] of Object.entries(original.expected || {})) {
-        assert.ok(Math.abs(actual.expected[key] - value) < 1e-6, `${group}[${i}].${key}`);
+        // Relative tolerance: closeEstimable is ill-conditioned (slope ~ -2.5e7), so an absolute
+        // 1e-6 asks for 4e-14 relative agreement, below what differs between R builds and BLAS.
+        const tol = 1e-6 * Math.max(1, Math.abs(value));
+        assert.ok(Math.abs(actual.expected[key] - value) <= tol,
+          `${group}[${i}].${key}: regenerated ${actual.expected[key]} vs committed ${value}`);
       }
     }
   }
