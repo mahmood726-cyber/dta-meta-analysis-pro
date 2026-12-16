@@ -49,3 +49,22 @@ and Auto selection without double-counting the equivalent bivariate/HSROC fit.
 It uses the committed mada fixtures and the built-in demo with network requests
 blocked. Unavailable AUCs remain in the individual-results table but receive no
 numbered rank; bivariate and HSROC receive only one model weight.
+
+The earlier BMA regression reused the random-effects fit to calculate its expected
+fixed-effects weight; that was not independent validation. BMA now compares the
+bivariate random-effects fit with a Gaussian fixed-effects fit whose two
+between-study variances and covariance are exactly zero. Its means use
+inverse-variance pooling, and its own likelihood receives a two-parameter BIC
+penalty. HSROC remains excluded as a duplicate of the random-effects model.
+
+`node --test tests/bma-fixed-effects.test.mjs` independently fits all six committed
+datasets with R `mada::reitsma(method = "fixed")` and `method = "ml"`. It checks
+fixed-effects sensitivity, specificity, log likelihood, BIC, and BIC weights at
+1e-6 tolerance (weights on the log scale, including an underflow case). The test
+evaluates Gaussian likelihoods from the R fits with the app's omitted common
+constant and explicitly counts two fixed-effects parameters; mada's generic BIC
+counts five even for `method = "fixed"`. For `skin_tests`, fixed-effects
+specificity is 0.8973975 and its BIC weight is approximately 1.268668e-45.
+
+The GitHub workflow runs the parity runner and all three regression suites,
+installing R, mada, and jsonlite for the independent reference checks.

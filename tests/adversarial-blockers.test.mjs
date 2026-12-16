@@ -61,16 +61,14 @@ test('BMA gives one probability mass to the equivalent bivariate and HSROC fit',
     const s = transformStudyData(data);
     const biv = bivariateGLMM(s, { maxIter: 50, bootstrap: false });
     const hsroc = hsrocModel(s);
-    const fe = bivariateGLMM(s, { maxIter: 50, bootstrap: false, fixedRho: 0 });
-    const feBIC = -2 * fe.logLik + 2 * Math.log(s.length);
-    const expectedFE = 1 / (1 + Math.exp(-0.5 * (biv.BIC - feBIC)));
-    return { bma: bayesianModelAveraging(s), expectedFE,
+    return { bma: bayesianModelAveraging(s),
       bivBIC: biv.BIC, hsrocBIC: hsroc.BIC };
   }, rows('skin_tests'));
   assert.equal(result.bivBIC, result.hsrocBIC);
   const fixed = result.bma.models.find(m => m.name === 'Fixed Effects');
-  assert.ok(Math.abs(fixed.posteriorProb - result.expectedFE) < 1e-6,
-    `Fixed Effects probability ${fixed.posteriorProb}; unique-model formula ${result.expectedFE}`);
+  // Numerical parity with independent R fits is covered in bma-fixed-effects.test.mjs.
+  // This heterogeneous fixture must not give the same fit to both candidates.
+  assert.ok(Math.abs(fixed.spec - result.bma.models[0].spec) > 0.01);
   assert.deepEqual(result.bma.models.map(m => m.name), ['Bivariate RE', 'Fixed Effects']);
   assert.ok(Math.abs(result.bma.models.reduce((sum, m) => sum + m.posteriorProb, 0) - 1) < 1e-12);
 });
