@@ -229,14 +229,14 @@
           <div class="form-group">
             <label class="form-label" for="modelType">Primary Model</label>
             <select id="modelType" class="form-select" aria-describedby="modelHelp">
-              <option value="auto">Auto (AIC-stacked: bivariate + HSROC)</option>
+              <option value="auto">Auto (bivariate / HSROC)</option>
               <option value="bivariate">Bivariate GLMM (Reitsma et al.)</option>
               <option value="hsroc">HSROC (Rutter-Gatsonis)</option>
               <option value="both">Both (with comparison)</option>
             </select>
             <div id="modelHelp" style="font-size:0.7rem;color:var(--text-muted);margin-top:0.4rem;">
               <strong>Model Selection Guidance:</strong><br>
-              • <strong>Auto (AIC-stacked)</strong>: Fits both models, uses AIC weights, and averages when no single model dominates<br>
+              • <strong>Auto</strong>: Counts the equivalent bivariate and HSROC fits as one model weight, preferring the bivariate fit when viable<br>
               • <strong>Bivariate GLMM</strong>: Preferred when pooling sensitivity/specificity at a common threshold (Macaskill et al. 2010)<br>
               • <strong>HSROC</strong>: Preferred when studies use different thresholds or exploring threshold effects (Harbord et al. 2007)<br>
               • Both models are mathematically equivalent when no covariates (Harbord et al. 2007)
@@ -246,7 +246,7 @@
             <label class="form-label" for="autoAicThreshold">Auto AIC Dominance Threshold</label>
             <input type="number" id="autoAicThreshold" class="form-input" value="0.85" min="0.5" max="0.99" step="0.01">
             <div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">
-              If best AIC weight is below this threshold, auto mode reports model-averaged estimates.
+              This threshold has no effect with the single bivariate/HSROC model family.
             </div>
           </div>
           <div class="form-group">
@@ -6166,7 +6166,11 @@ function runAutoStackedModel(studies, options = {}) {
   if (hsroc) hsroc.autoCIMethod = 'wald';
   const candidates = [];
   if (bivar) candidates.push({ key: 'bivariate', result: bivar });
-  if (hsroc) candidates.push({ key: 'hsroc', result: hsroc });
+  // HSROC is the same model in different coordinates, not independent evidence.
+  // Retain it only as a fallback if the bivariate candidate is not viable.
+  if (hsroc && !(bivar?.converged && autoIsFiniteNumber(bivar.AIC))) {
+    candidates.push({ key: 'hsroc', result: hsroc });
+  }
   const weights = autoBuildAICWeights(candidates);
   const viable = candidates.filter(c => c.result?.converged && autoIsFiniteNumber(c.result?.AIC));
   let selectionMode = 'fallback_only';
@@ -6755,7 +6759,7 @@ function updateResultsUI(r) {
         </div>
         ${autoMeta ? `
           <div class="model-card ${autoMeta.mode === 'sparse_override_bivariate_center' ? 'best' : ''}">
-            <h4>Auto Stack</h4>
+            <h4>Auto Selection</h4>
             <div class="metric">${escapeHTML(modeLabels[autoMeta.mode] || autoMeta.mode || 'Auto')}</div>
             <div style="font-size:0.8rem;color:var(--text-secondary);">Best: ${escapeHTML(String(autoMeta.bestModel || 'N/A'))}</div>
             <div style="font-size:0.75rem;color:var(--text-secondary);margin-top:0.35rem;">
@@ -13286,16 +13290,8 @@ function bayesianModelAveraging(studies) {
       bic: biv.BIC, logLik: biv.logLik, nParams: 5
     });
   } catch (e) { /* model failed to converge */ }
-  // Model 2: HSROC (reparameterised bivariate ML fit)
-  try {
-    const transformed = transformStudyData(studies);
-    const hsroc = hsrocModel(transformed);
-    models.push({
-      name: 'HSROC', sens: hsroc.summary.sens, spec: hsroc.summary.spec,
-      bic: hsroc.BIC, logLik: hsroc.logLik, nParams: 4
-    });
-  } catch (e) { /* model failed */ }
-  // Model 3: Fixed effects (bivariate with tau2 clamped near zero)
+  // HSROC reparameterises the same bivariate ML model: count that family once.
+  // Model 2: Fixed effects (bivariate with tau2 clamped near zero)
   try {
     const fe = bivariateGLMM(studies, { maxIter: 50, bootstrap: false, fixedRho: 0 });
     // Approximate FE by using its logLik but with 2 params (mu1, mu2 only)
@@ -16993,12 +16989,14 @@ function runNetworkDTA() {
   html += '</tbody></table>';
   html += '<h4 style="margin-top:1rem;">Test Ranking (by AUC)</h4>';
   const ranked = tests.map(t => ({ test: t, auc: results[t].summary.auc }))
+                      .filter(r => Number.isFinite(r.auc))
                       .sort((a, b) => b.auc - a.auc);
   html += '<ol>';
   ranked.forEach((r, i) => {
     html += `<li><strong>${escapeHTML(r.test)}</strong>: AUC = ${fmtAUCPct(r.auc)}</li>`;
   });
   html += '</ol>';
+  if (!ranked.length) html += '<p>No estimable AUC values available for ranking.</p>';
   document.getElementById('networkDTAResults').innerHTML = html;
 }
 function loadIPDExample() {
@@ -22596,7 +22594,7 @@ function generateMethodsSection() {
   const modelDesc = modelType === 'hsroc'
     ? 'a hierarchical summary ROC (HSROC) model with parameters derived from the bivariate maximum likelihood fit (Rutter & Gatsonis, 2001; Harbord et al., 2007)'
     : modelType === 'auto'
-      ? 'an AIC-stacked hierarchical strategy combining bivariate GLMM and HSROC candidates, with automatic AIC-weight selection/averaging and sparse-data override to bivariate centering when zero-cell prevalence is high'
+      ? 'automatic selection within a single bivariate ML model family; HSROC is a reparameterisation of that model and receives no separate model weight (Harbord et al., 2007)'
       : modelType === 'both'
         ? 'both a bivariate random-effects model (Reitsma et al., 2005) and an HSROC model (Rutter & Gatsonis, 2001), with AIC/BIC comparison reported'
         : 'a bivariate random-effects model (Reitsma et al., 2005), which jointly models logit-transformed sensitivity and specificity while estimating their correlation (ρ) and between-study heterogeneity (τ² for each parameter)';
