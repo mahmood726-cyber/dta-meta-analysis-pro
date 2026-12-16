@@ -37,3 +37,15 @@ extreme Student t quantiles, and overflow-free R reference regeneration.
 When the SROC shape is undefined, AUC is reported as "not estimable"; it is not
 replaced with a DOR approximation. HSROC parameters come from the bivariate ML
 fit (Harbord et al., 2007).
+
+Historical regression evidence: the original ten-test `tests/review-blockers.test.mjs`
+suite produces **9 failures and 1 pass** against copied `a78ada3` application and
+R-reference files, and **10 passes and 0 failures** on `bc790f5`. The earlier
+PR-description claim of eight failures should read nine failures.
+
+`node --test tests/adversarial-blockers.test.mjs` additionally checks network AUC
+ranking with an unavailable estimate, BMA weights over distinct model families,
+and Auto selection without double-counting the equivalent bivariate/HSROC fit.
+It uses the committed mada fixtures and the built-in demo with network requests
+blocked. Unavailable AUCs remain in the individual-results table but receive no
+numbered rank; bivariate and HSROC receive only one model weight.
