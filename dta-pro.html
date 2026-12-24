@@ -5398,6 +5398,9 @@ function bivariateGLMM(studies, options = {}) {
     warnings.push('Fisher information matrix not positive definite; variance component SEs may be unreliable');
   }
 
+  if (Math.abs(rho) >= 0.99) {
+    warnings.push(`Between-study correlation is at the search limit (${rho > 0 ? '' : '-'}0.99): a boundary estimate. The likelihood may be higher beyond the limit, so the correlation, the HSROC parameters and the SROC curve are uncertain; R (mada) does not use this limit.`);
+  }
   if (!converged) {
     warnings.push("ML did not fully converge; results from last iteration used");
     method = 'ml-unconverged';
