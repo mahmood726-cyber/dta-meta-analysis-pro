@@ -5425,8 +5425,12 @@ function bivariateGLMM(studies, options = {}) {
   const sens = invLogit(mu1);
   const spec = invLogit(mu2);
   const alpha = 1 - confLevel;
-  // HKSJ: use t-distribution for small k, z-normal for large k (Hartung-Knapp-Sidik-Jonkman)
+  // Interval rule: t quantile on k - 2 df below 30 studies, normal quantile from 30. This is NOT the Hartung-Knapp
+  // method (the standard errors are not rescaled) and it differs from mada, which uses the normal quantile throughout.
+  // The rule is reported in summary.ciQuantile and the normal-quantile intervals are given beside the displayed ones.
   const critVal = n >= 30 ? qnorm(1 - alpha/2) : qt(1 - alpha/2, Math.max(1, n - 2));
+  const zCrit = qnorm(1 - alpha/2);
+  const ciQuantile = n >= 30 ? 'normal' : `t(${Math.max(1, n - 2)})`;
   const sensCI = [invLogit(mu1 - critVal*seMu1), invLogit(mu1 + critVal*seMu1)];
   const specCI = [invLogit(mu2 - critVal*seMu2), invLogit(mu2 + critVal*seMu2)];
   // Guard against division by zero for perfect sens/spec (clamp to [0.001, 0.999] for LR calculations)
@@ -5507,6 +5511,9 @@ function bivariateGLMM(studies, options = {}) {
     summary: {
       sens, spec, plr, nlr, dor,
       sensCI, specCI, plrCI, nlrCI, dorCI,
+      ciQuantile,
+      sensCI_normal: [invLogit(mu1 - zCrit*seMu1), invLogit(mu1 + zCrit*seMu1)],
+      specCI_normal: [invLogit(mu2 - zCrit*seMu2), invLogit(mu2 + zCrit*seMu2)],
       sensPredCI, specPredCI, // NEW: prediction intervals
       auc
     },
@@ -6790,6 +6797,9 @@ function updateResultsUI(r) {
   }
   if (r.method) {
     convergenceDetails.push(`Method: ${r.method === 'ml' ? 'ML (Maximum Likelihood)' : r.method === 'ml-unconverged' ? 'ML (unconverged)' : r.method}`);
+  }
+  if (r.summary && r.summary.ciQuantile && r.summary.ciQuantile !== 'normal' && r.summary.sensCI_normal) {
+    convergenceDetails.push(`Intervals use the ${r.summary.ciQuantile} quantile (fewer than 30 studies); with the normal quantile, as R (mada): sensitivity ${r.summary.sensCI_normal.map(v => v.toFixed(3)).join(' to ')}, specificity ${r.summary.specCI_normal.map(v => v.toFixed(3)).join(' to ')}`);
   }
   if (r.logLik !== undefined && !isNaN(r.logLik)) {
     convergenceDetails.push(`Log-likelihood: ${r.logLik.toFixed(2)}`);
