@@ -31,7 +31,7 @@ test('ten identical very large studies: the interval of pooled sensitivity is as
   assert.ok(Math.abs(r.summary.sens - 0.8) < 1e-9);
   assert.ok(Math.abs(logit(r.summary.sensCI[0]) - (logit(0.8) - half)) < 1e-4, 'lower ' + r.summary.sensCI[0]);
   assert.ok(Math.abs(logit(r.summary.sensCI[1]) - (logit(0.8) + half)) < 1e-4, 'upper ' + r.summary.sensCI[1]);
-  assert.ok(r.summary.plrCI[0] > 7.9 && r.summary.plrCI[1] < 8.1, 'LR+ interval ' + r.summary.plrCI);
+  assert.ok(r.summary.plrCI[0] > 7.97 && r.summary.plrCI[1] < 8.03, 'LR+ interval ' + r.summary.plrCI);
 });
 
 test('multiplying every count by 1000 divides the standard error by sqrt(1000) when the studies agree', async () => {
