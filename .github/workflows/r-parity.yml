@@ -17,7 +17,7 @@ jobs:
       - run: npm install --no-save playwright@1.49.1
       - run: npx playwright install --with-deps chromium
       - run: node tests/r-parity/run_r_parity.cjs --json r-parity.json
-      - run: node --test tests/review-blockers.test.mjs tests/adversarial-blockers.test.mjs tests/bma-fixed-effects.test.mjs
+      - run: node --test tests/*.test.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
