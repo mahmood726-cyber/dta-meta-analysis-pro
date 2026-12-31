@@ -1,4 +1,4 @@
-# DTA Meta-Analysis Pro v4.9.2
+# DTA Meta-Analysis Pro v4.9.3
 
 **A browser-based diagnostic test accuracy meta-analysis tool implementing bivariate GLMM and HSROC models.**
 
@@ -33,16 +33,16 @@ No installation, no server, no programming required.
 
 ## Validation
 
-Validated against R `mada` package v0.5.12 (bivariate GLMM via `reitsma()`).
+`tests/r-parity/run_r_parity.cjs` runs the page's own functions in headless Chromium and
+compares them with the R package mada 0.5.12 (`reitsma(method = "ml")`, 0.5 added only to
+studies with a zero cell) on the six datasets that mada ships, and Deeks' test with R's
+weighted `lm()`. In v4.9.3 all 101 checks pass: pooled sensitivity and specificity, the
+between-study variances and covariance, the AUC of the Rutter–Gatsonis SROC curve, the five
+HSROC parameters, and Deeks' slope, *t* and *p*. See `tests/r-parity/README.md`.
 
-| Dataset | Studies | Max Sens diff | Max Spec diff | Max AUC diff | Result |
-|---------|---------|---------------|---------------|--------------|--------|
-| Dementia (MMSE) | 33 | < 0.001 | < 0.001 | < 0.001 | PASS |
-| Scheidler MRI | 8 | < 0.001 | < 0.001 | < 0.001 | PASS |
-| CD64 Sepsis | 10 | < 0.001 | < 0.001 | < 0.001 | PASS |
-| Glas FDG-PET | 9 | benchmark | benchmark | benchmark | PASS |
-
-**30/30 validation checks passed.** See `tests/validate_dta_pro.R` for the full validation script.
+v4.9.2 and earlier: the SROC AUC, the HSROC parameters and Deeks' *p* value did not agree with
+R; these were corrected in v4.9.3. The table previously shown here compared R with values
+copied from R, not with the app's output.
 
 ## Repository structure
 
@@ -52,6 +52,7 @@ dta-meta-analysis-pro/
 +-- README.md                       # This file
 +-- LICENSE                         # MIT License
 +-- tests/
+|   +-- r-parity/                  # Browser-vs-R check (run_r_parity.cjs, reference.json)
 |   +-- validate_dta_pro.R         # R validation script (mada package)
 |   +-- r_validation_results.json  # Validation output
 +-- paper/
@@ -71,9 +72,9 @@ The bivariate GLMM jointly models logit-transformed sensitivity and specificity:
 where (u1i, u2i) ~ N(0, Sigma),  Sigma = [[tau1^2, rho*tau1*tau2], [rho*tau1*tau2, tau2^2]]
 ```
 
-Estimation uses maximum likelihood via Fisher scoring. For studies with k < 30, the Hartung-Knapp-Sidik-Jonkman correction is applied for more accurate confidence interval coverage.
+Estimation uses maximum likelihood via Fisher scoring. With fewer than 30 studies, confidence intervals for the pooled estimates use a t quantile with k - 2 degrees of freedom instead of the normal quantile.
 
-The HSROC model (Rutter & Gatsonis 2001) is mathematically equivalent when no covariates are included (Harbord et al. 2007).
+The HSROC model (Rutter & Gatsonis 2001) is mathematically equivalent when no covariates are included (Harbord et al. 2007); the app reports the HSROC parameters implied by the bivariate fit, as mada does, and draws the Rutter–Gatsonis SROC curve.
 
 ## Key references
 
