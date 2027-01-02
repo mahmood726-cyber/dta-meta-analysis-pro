@@ -5230,6 +5230,13 @@ function bivariateGLMM(studies, options = {}) {
   // R2-B04: Show k=2-3 warnings in UI, not just console
   if (n === 2) warnings.push('Only 2 studies — results highly uncertain. CIs use t(df=1). Consider narrative synthesis.');
   if (n === 3) warnings.push('Only 3 studies — heterogeneity estimates unreliable. Interpret with caution.');
+  // A group with no participants: both of its cells are 0 before the continuity correction, so after it they are
+  // equal and below 1 (no real study has that). Its proportion is 0.5 by construction, not an observation.
+  const emptyGroup = (a, b) => a === b && a > 0 && a < 1;
+  const noDiseased = studies.filter(s => emptyGroup(s.tp, s.fn)).map((s, i) => s.name || `study ${i + 1}`);
+  const noHealthy = studies.filter(s => emptyGroup(s.tn, s.fp)).map((s, i) => s.name || `study ${i + 1}`);
+  if (noDiseased.length) warnings.push(`No diseased participants in: ${noDiseased.join(', ')}. Its sensitivity enters the model as 0.5 through the continuity correction; consider removing it.`);
+  if (noHealthy.length) warnings.push(`No non-diseased participants in: ${noHealthy.join(', ')}. Its specificity enters the model as 0.5 through the continuity correction; consider removing it.`);
   let fisherInverse = null; // For variance component SEs
   let lastScore_tau1 = 0, lastScore_tau2 = 0, lastScore_rho = 0;
   let singularStudies = null; // R3-08: Collect across iterations, deduplicate
