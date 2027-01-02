@@ -5245,7 +5245,7 @@ function bivariateGLMM(studies, options = {}) {
       const V22 = v2[i] + tau2_2;
       const V12 = sigma12;
       const det = V11 * V22 - V12 * V12;
-      if (det <= 1e-10) {
+      if (!(det > 1e-12 * V11 * V22)) {   // relative: an absolute cut-off called every very large study singular
         // R3-08: Collect singular study indices, add single warning after loop
         if (!singularStudies) singularStudies = [];
         singularStudies.push(i + 1);
@@ -5266,7 +5266,7 @@ function bivariateGLMM(studies, options = {}) {
       newLogLik -= 0.5 * (Math.log(det) + W11*e1*e1 + 2*W12*e1*e2 + W22*e2*e2);
     }
     const detP = P11 * P22 - P12 * P12;
-    if (Math.abs(detP) < 1e-10) {
+    if (!(Math.abs(detP) > 1e-12 * Math.abs(P11 * P22))) {
       warnings.push("Near-singular precision matrix for fixed effects");
       break;
     }
@@ -5411,7 +5411,7 @@ function bivariateGLMM(studies, options = {}) {
     const V22 = v2[i] + tau2_2;
     const V12 = sigma12;
     const det = V11 * V22 - V12 * V12;
-    if (det <= 1e-10) continue;
+    if (!(det > 1e-12 * V11 * V22)) continue;   // relative, see above
     I11 += V22 / det;
     I12 += -V12 / det;
     I22 += V11 / det;
@@ -5438,7 +5438,7 @@ function bivariateGLMM(studies, options = {}) {
   const logDOR = mu1 + mu2;
   const dor = Math.exp(logDOR);
   const varLogDOR = varMu1 + varMu2 + 2 * covMu12;
-  const seLogDOR = Math.sqrt(Math.max(0.001, varLogDOR));
+  const seLogDOR = Math.sqrt(Math.max(0, varLogDOR));   // no floor in outcome units: 0.001 was larger than the variance for very large studies
   let plrCI, nlrCI, dorCI;
   if (useBootstrap && n >= 4) {
     const bootResults = parametricBootstrapDTA(studies, data, mu1, mu2, tau2_1, tau2_2, rho, nBoot, alpha);
@@ -5452,8 +5452,8 @@ function bivariateGLMM(studies, options = {}) {
     const varLogPlr = Math.pow(1 - sens, 2) * varMu1 + Math.pow(spec, 2) * varMu2 + 2 * (1 - sens) * spec * covMu12;
     const varLogNlr = Math.pow(sens, 2) * varMu1 + Math.pow(1 - spec, 2) * varMu2 + 2 * sens * (1 - spec) * covMu12;
     // B08 fix: Guard against negative variance due to strong negative covariance
-    const seLogPlr = Math.sqrt(Math.max(0.0001, varLogPlr));
-    const seLogNlr = Math.sqrt(Math.max(0.0001, varLogNlr));
+    const seLogPlr = Math.sqrt(Math.max(0, varLogPlr));
+    const seLogNlr = Math.sqrt(Math.max(0, varLogNlr));
     const logPlr = Math.log(Math.max(plr, 0.001)); // Guard against log(0)
     const logNlr = Math.log(Math.max(nlr, 0.001));
     plrCI = [Math.exp(logPlr - critVal*seLogPlr), Math.exp(logPlr + critVal*seLogPlr)];
